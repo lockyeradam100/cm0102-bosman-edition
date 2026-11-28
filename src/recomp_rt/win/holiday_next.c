@@ -21,6 +21,7 @@
 #include "win.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 extern const uint32_t rt_site_holiday_item;
@@ -87,6 +88,8 @@ static unsigned char delegated_started[16];
 static int32_t completed_manager_id[16];
 static int32_t completed_club_id[16];
 static unsigned char completed_native_match[16];
+static uint32_t proof_fixture[16];
+static int proof_date[16], proof_club[16];
 
 static uint32_t call_this(uint32_t fn, uint32_t self, int n, const uint32_t *args)
 {
@@ -99,7 +102,8 @@ static uint32_t call_this(uint32_t fn, uint32_t self, int n, const uint32_t *arg
 
 static uint32_t current_manager(void)
 {
-    return rd32(g_mem, PLAYER_MANAGER + (uint32_t)(int16_t)rd16(g_mem, PLAYER_SLOT) * 0x300u);
+    int slot = (int16_t)rd16(g_mem, PLAYER_SLOT);
+    return slot >= 0 && slot < 16 ? rd32(g_mem, PLAYER_MANAGER + (uint32_t)slot * 0x300u) : 0;
 }
 
 /* The index 0..15 of a human manager, or -1. */
@@ -209,6 +213,32 @@ static int week_matches(int slot, uint32_t manager)
            club == week_club[slot] &&
            (int32_t)rd32(g_mem, manager) == week_manager_id[slot] &&
            (int32_t)rd32(g_mem, club) == week_club_id[slot];
+}
+
+/* Reset only our runtime markers. Native holiday flag is part of CM's own save
+ * and is deliberately NOT cleared by a load. */
+void owner_game_reset_delegation(void)
+{
+    pending = 0;
+    memset(marked, 0, sizeof marked);
+    memset(week_end, 0, sizeof week_end);
+    memset(week_completed, 0, sizeof week_completed);
+    memset(week_manager, 0, sizeof week_manager);
+    memset(week_club, 0, sizeof week_club);
+    memset(week_manager_id, 0, sizeof week_manager_id);
+    memset(week_club_id, 0, sizeof week_club_id);
+    memset(week_setting2, 0, sizeof week_setting2);
+    memset(week_setting3, 0, sizeof week_setting3);
+    memset(completed_native_match, 0, sizeof completed_native_match);
+    memset(proof_fixture, 0, sizeof proof_fixture);
+    for (int i = 0; i < 16; ++i) delegate_clear(i);
+}
+
+int owner_game_native_holiday_active(void)
+{
+    uint32_t manager = current_manager();
+    int slot = human_slot(manager);
+    return slot >= 0 && rd32(g_mem, record(slot) + ON_HOLIDAY) != 0;
 }
 
 static int today_serial(void)
@@ -528,10 +558,43 @@ RT_WRAP(005fd2f0, holiday_set)
     } else if (!value) marked[slot] = 0;
 }
 
+/* Test-only observer of original continuous holiday: watch real fixture
+ * result bytes, not the week/delegation status. No invented outcomes. */
+static void native_holiday_proof_turn(uint32_t manager, int slot)
+{
+    if (!getenv("RECOMP_OWNER_NATIVE_HOLIDAY_PROOF") || slot < 0 ||
+        !rd32(g_mem, record(slot) + ON_HOLIDAY)) return;
+    uint32_t club = rd32(g_mem, manager + 0x39);
+    if (!club) return;
+    int id = (int32_t)rd32(g_mem, club);
+    if (proof_fixture[slot]) {
+        uint32_t fixture = proof_fixture[slot];
+        if (proof_club[slot] != id || fixture_serial(fixture) != proof_date[slot]) {
+            proof_fixture[slot] = 0;
+        } else if (today_serial() >= proof_date[slot] &&
+                   (int8_t)g_mem[fixture + 0x43] != -1) {
+            fprintf(stderr, "owner-game: original holiday fixture resolved club=%d year=%d day=%d result=%d\n",
+                    id, (int16_t)rd16(g_mem, fixture + 0x28),
+                    (int16_t)rd16(g_mem, fixture + 0x2a), (int8_t)g_mem[fixture + 0x43]);
+            proof_fixture[slot] = 0;
+        }
+    }
+    if (!proof_fixture[slot]) {
+        uint32_t fixture = 0;
+        int date = next_fixture_info(club, &fixture);
+        if (date >= today_serial() && fixture) {
+            proof_fixture[slot] = fixture;
+            proof_date[slot] = date;
+            proof_club[slot] = id;
+        }
+    }
+}
+
 void holiday_next_turn(void)
 {
     uint32_t manager = current_manager();
     int slot = human_slot(manager);
+    native_holiday_proof_turn(manager, slot);
 
     /* Return at a native turn boundary, without selecting a fixture or
      * generating results ourselves. Manual CM return always wins. */

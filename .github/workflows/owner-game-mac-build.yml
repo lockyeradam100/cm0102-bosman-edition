@@ -145,6 +145,14 @@ jobs:
             "$APP/Contents/MacOS/cm0102_recomp" \
             "$APP/Contents/Resources/game"
 
+      - name: Prove funded owner career and original continuous football across competitive fixtures and reload
+        run: |
+          set -eu
+          APP="$GITHUB_WORKSPACE/build-owner-mac/CM 01-02 Bosman Edition.app"
+          python3 tests/owner_game/native_owner_career.py \
+            "$APP/Contents/MacOS/cm0102_recomp" \
+            "$APP/Contents/Resources/game"
+
       - name: Manager Desk owner command must arm and cancel native one-match delegation
         run: |
           set -eu

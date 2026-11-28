@@ -10,7 +10,7 @@
  * A-side of the first football-decision interception proof: observe CM unchanged before adding any override.
  *
  * POC command file (owner-game-command.txt):
- *   inject_cash <session_hex> <club_id> <amount>
+ *   start_owner / owner_equity / owner_loan / owner_repay <session_hex> <club_id> <amount>
  *   delegate_match <session_hex> <club_id>
  *   cancel_delegation <session_hex> <club_id>
  *
@@ -22,6 +22,7 @@
  */
 #include "win.h"
 #include "host.h"
+#include "owner_game_finance.h"
 
 #include <inttypes.h>
 #include <limits.h>
@@ -42,9 +43,9 @@
 #define OG_GET_FINANCE         0x005a0590u   /* FinanceTable::get_club_finance(Club *) */
 #define OG_FIND_CONTRACT_OFFER 0x004cc9e0u   /* ContractManager::find_contract_offer(staff_id, club_id) */
 #define OG_FIND_AGREED_OFFER   0x004cca30u   /* ContractManager::find_agreed_contract_offer(staff_id) */
-#define OG_MAX_INJECTION       1000000000LL  /* POC guardrail: £1bn per command */
 
-static uint64_t og_session;
+static uint64_t og_session, og_generation;
+static OgOwnerFinance owner_finance;
 
 typedef struct {
     int ready;
@@ -143,6 +144,36 @@ static void bridge_path(char *out, size_t room, const char *name)
     snprintf(out, room, "%s/%s", win_user_dir, name);
 }
 
+/* A loaded/new career must never inherit an old pending command or a
+ * process-local match marker. The finance payload is restored from THAT save. */
+void owner_game_career_reset(void)
+{
+    extern void owner_game_reset_delegation(void);
+    owner_game_reset_delegation();
+    memset(&owner_finance, 0, sizeof owner_finance);
+    og_session = 0;
+    ++og_generation;
+    if (win_user_dir[0]) {
+        char path[1200];
+        bridge_path(path, sizeof path, "owner-game-state.json");
+        host_unlink(path);
+        bridge_path(path, sizeof path, "owner-game-result.json");
+        host_unlink(path);
+        bridge_path(path, sizeof path, "owner-game-command.txt");
+        if (!host_unlink(path))
+            fprintf(stderr, "owner-game: discarded pending command at career transition\n");
+    }
+}
+int owner_game_finance_payload(uint8_t *out)
+{
+    return og_finance_encode(&owner_finance, out);
+}
+int owner_game_finance_restore(const uint8_t *data, uint32_t size)
+{
+    return og_finance_decode(data, size, &owner_finance);
+}
+int owner_game_has_owner(void) { return owner_finance.career_id != 0; }
+
 static int replace_text_file(const char *name, const char *text)
 {
     if (!win_user_dir[0]) return 0;
@@ -164,9 +195,9 @@ static int replace_text_file(const char *name, const char *text)
 static void write_state(void)
 {
     OgState s;
-    char text[1024];
+    char text[1800];
     if (!og_session) {
-        og_session = host_unix_time_us() ^ (uint64_t)(uintptr_t)g_mem ^ 0x4f574e455247414dULL;
+        og_session = host_unix_time_us() ^ (uint64_t)(uintptr_t)g_mem ^ 0x4f574e455247414dULL ^ (og_generation * UINT64_C(0x9e3779b97f4a7c15));
         if (!og_session) og_session = 1;
     }
 
@@ -200,6 +231,8 @@ static void write_state(void)
     int delegated_match_completed = owner_game_delegated_match_completed();
     extern int owner_game_week_status(void);
     int week_status = owner_game_week_status();
+    extern int owner_game_native_holiday_active(void);
+    int on_holiday = owner_game_native_holiday_active();
     snprintf(text, sizeof text,
              "{\n"
              "  \"bridge_version\": \"0.4-poc\",\n"
@@ -216,14 +249,26 @@ static void write_state(void)
              "  \"delegation_status\": %d,\n"
              "  \"delegated_match_completed\": %s,\n"
              "  \"manager_week_status\": %d,\n"
-             "  \"command\": \"inject_cash %016llx %d 5000000\"\n"
+             "  \"manager_on_holiday\": %s,\n"
+             "  \"owner_profile\": %s,\n"
+             "  \"owner_club_id\": %d,\n"
+             "  \"owner_cash\": %lld,\n"
+             "  \"owner_equity\": %lld,\n"
+             "  \"owner_loans\": %lld,\n"
+             "  \"owner_revision\": %u,\n"
+             "  \"owner_career_id\": \"%016llx\"\n"
              "}\n",
              (unsigned long long)og_session,
              s.year, s.month, s.day, s.slot, s.club_id, s.club_name,
              (long long)s.balance, native_manager_id, native_manager_name,
              controller_name, delegation_status,
              delegated_match_completed ? "true" : "false", week_status,
-             (unsigned long long)og_session, s.club_id);
+             on_holiday ? "true" : "false",
+             owner_finance.career_id ? "true" : "false",
+             owner_finance.career_id ? owner_finance.club_id : -1,
+             (long long)owner_finance.cash, (long long)owner_finance.equity,
+             (long long)owner_finance.loans, owner_finance.revision,
+             (unsigned long long)owner_finance.career_id);
     replace_text_file("owner-game-state.json", text);
 }
 
@@ -308,7 +353,12 @@ static void process_command(void)
     char extra[2] = "";
     int fields = sscanf(line, "%31s %llx %d %lld %1s",
                         action, &session, &club_id, &amount_ll, extra);
-    int is_investment = strcmp(action, "inject_cash") == 0;
+    int is_legacy_cash = strcmp(action, "inject_cash") == 0;
+    int is_start_owner = strcmp(action, "start_owner") == 0;
+    enum OgPosting posting = !strcmp(action, "owner_equity") ? OG_EQUITY :
+                             !strcmp(action, "owner_loan") ? OG_LOAN :
+                             !strcmp(action, "owner_repay") ? OG_REPAY : 0;
+    int is_investment = is_start_owner || posting || is_legacy_cash;
     int is_delegation = strcmp(action, "delegate_match") == 0;
     int is_cancel = strcmp(action, "cancel_delegation") == 0;
     int is_week = strcmp(action, "delegate_week") == 0;
@@ -373,29 +423,52 @@ static void process_command(void)
         return;
     }
 
-    if (amount_ll <= 0 || amount_ll > OG_MAX_INJECTION) {
-        write_result("rejected", "amount outside POC guardrail", &s, (int64_t)amount_ll, s.balance, s.balance);
+    if (is_legacy_cash) {
+        write_result("rejected", "unfunded capital injection disabled", &s, 0, s.balance, s.balance);
         return;
     }
-
-    int64_t amount = (int64_t)amount_ll;
-    int64_t before = s.balance;
-    if (before > INT64_MAX - amount) {
-        write_result("rejected", "balance overflow", &s, amount, before, before);
+    if (is_start_owner) {
+        /* Opening cash is a scenario choice, not a transfer from the club.
+         * The club is already controlled; acquisition pricing is not modelled. */
+        if (amount_ll != 10000000 && amount_ll != 50000000 && amount_ll != 200000000) {
+            write_result("rejected", "choose a supported starting owner profile", &s, 0, s.balance, s.balance);
+            return;
+        }
+        uint64_t id = og_session ^ host_unix_time_us() ^ UINT64_C(0x4f574e455246554e);
+        if (!id) id = 1;
+        if (!og_finance_start(&owner_finance, id, s.club_id, amount_ll)) {
+            write_result("rejected", "owner profile already established", &s, 0, s.balance, s.balance);
+            return;
+        }
+        write_result("applied", "owner profile established", &s, amount_ll, s.balance, s.balance);
         return;
     }
-    int64_t after = before + amount;
-    wr64(g_mem, s.finance, (uint64_t)after);
-    int64_t verify = (int64_t)rd64(g_mem, s.finance);
-    if (verify != after) {
-        write_result("error", "finance write did not verify", &s, amount, before, verify);
+    if (posting) {
+        OgOwnerFinance next;
+        int64_t after;
+        if (!og_finance_post(&owner_finance, s.club_id, posting, amount_ll,
+                             s.balance, &next, &after)) {
+            write_result("rejected", "owner authority, funds or loan balance insufficient", &s,
+                         amount_ll, s.balance, s.balance);
+            return;
+        }
+        int64_t before = s.balance;
+        wr64(g_mem, s.finance, (uint64_t)after);
+        if ((int64_t)rd64(g_mem, s.finance) != after) {
+            wr64(g_mem, s.finance, (uint64_t)before);
+            write_result("error", "native finance write did not verify", &s, amount_ll,
+                         before, (int64_t)rd64(g_mem, s.finance));
+            return;
+        }
+        owner_finance = next;
+        const char *what = posting == OG_EQUITY ? "funded owner equity" :
+                           posting == OG_LOAN ? "funded shareholder loan" : "shareholder loan repayment";
+        write_result("applied", what, &s, amount_ll, before, after);
+        fprintf(stderr, "owner-game: %s revision %u; native cash %lld -> %lld; owner cash %lld\n",
+                what, next.revision, (long long)before, (long long)after, (long long)next.cash);
         return;
     }
-
-    fprintf(stderr, "owner-game: injected %lld into club %d (%s): %lld -> %lld\n",
-            (long long)amount, s.club_id, s.club_name, (long long)before, (long long)after);
-    s.balance = after;
-    write_result("applied", "owner capital injected into live CM finance", &s, amount, before, after);
+    write_result("rejected", "unsupported owner decision", &s, 0, s.balance, s.balance);
 }
 
 /* Bosman already owns the one wrapper around game_run_human_turn in testrun.c. Keep that wrapper canonical

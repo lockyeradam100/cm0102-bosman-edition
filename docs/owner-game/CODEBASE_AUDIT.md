@@ -99,3 +99,5 @@ These are a **test plan**, not claims that all tests have passed.
 **Critical distinction:** this audit is a product/architecture assessment from current source and one successful user-observed Mac integration, **not** a broad end-to-end gameplay certification.
 
 - **24 November candidate:** bounded manager week uses the existing native holiday setter at the authenticated human-turn boundary; no new finance or football model. Deadline and identity are runtime-only. Native Mac integration and persistence remain outstanding.
+
+- **28 November owner finance candidate:** `owner_game_finance.h` defines the single-club funded owner balance/loan/equity invariant; `owner_game.c` posts against verified native club cash; `season.c` stages owner-enabled saves and attaches/readbacks `owner_game.dat` before replacing the target. Standard saves use the existing path. Native Mac verification and failure-injection test pending; no claim of production-grade crash durability or manager employment. Original native holiday state is reused without a week limit for continuous football.

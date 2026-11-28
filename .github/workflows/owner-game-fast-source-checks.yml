@@ -25,7 +25,12 @@ jobs:
             src/recomp_rt/win/owner_game_manager_trace.c \
             src/recomp_rt/win/owner_game_contract_submit_trace.c \
             src/recomp_rt/win/owner_game.c \
-            src/recomp_rt/win/holiday_next.c
+            src/recomp_rt/win/holiday_next.c \
+            src/recomp_rt/win/season.c
+      - name: Execute funded owner finance and save payload unit tests
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Isrc/recomp_rt/win tests/owner_game/test_owner_finance.c -o /tmp/owner-finance-test
+          /tmp/owner-finance-test
       - name: Validate native lifecycle and Manager Desk Python tests
         run: |
           set -eu
@@ -35,7 +40,8 @@ jobs:
             tests/owner_game/offer_roundtrip.py \
             tests/owner_game/bridge_smoke.py \
             tests/owner_game/test_manager_desk_wiring.py \
-            tests/owner_game/manager_desk_native_commands.py
+            tests/owner_game/manager_desk_native_commands.py \
+            tests/owner_game/native_owner_career.py
       - name: Validate fast development and cached integration workflow
         run: python3 tests/owner_game/test_ci_workflows.py
       - name: Check Manager Desk action is authenticated and enters the native game only at a safe point

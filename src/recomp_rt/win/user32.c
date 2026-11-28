@@ -610,21 +610,16 @@ static void owner_game_manager_desk(const char *state, const char *club,
         window);
 }
 
-/* The first interactive owner decision: invest GBP 5m in the human club.
- * A command is queued for the bridge to validate and apply on the next
- * human turn. Do not write game memory from the SDL keyboard event loop. */
+/* Owner Office reads the active native snapshot, then queues one authenticated
+ * decision. Starting a profile is opt-in. The original Go on Holiday remains
+ * the continuous football AI path; no need to delegate individual matches. */
 static void owner_game_overview(void)
 {
-    char message[1024], path[1200], command_path[1200];
-    char state[2048] = {0}, club[96] = "", date[16] = "-";
-    char session[17] = "";
-    int club_id = -1;
-    long long balance = 0;
-    if (!win_user_dir[0]) {
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Owner Game",
-            "The save folder is not ready. Load your career and advance one day.", window);
-        return;
-    }
+    char message[1500], path[1200], command_path[1200];
+    char state[4096] = {0}, club[96] = "", date[16] = "-", session[17] = "";
+    int club_id = -1, owner_club = -1;
+    long long balance = 0, cash = 0, equity = 0, loans = 0;
+    if (!win_user_dir[0]) return;
     snprintf(path, sizeof path, "%s/owner-game-state.json", win_user_dir);
     FILE *fp = fopen(path, "rb");
     if (fp) {
@@ -632,46 +627,92 @@ static void owner_game_overview(void)
         state[n] = 0;
         fclose(fp);
     }
-    const char *name_at = strstr(state, "\"club_name\": \"");
-    const char *date_at = strstr(state, "\"date\": \"");
-    const char *balance_at = strstr(state, "\"balance\": ");
-    const char *session_at = strstr(state, "\"session\": \"");
-    const char *id_at = strstr(state, "\"club_id\": ");
-    if (name_at) sscanf(name_at, "\"club_name\": \"%95[^\"]", club);
-    if (date_at) sscanf(date_at, "\"date\": \"%15[^\"]", date);
-    if (balance_at) sscanf(balance_at, "\"balance\": %lld", &balance);
-    if (session_at) sscanf(session_at, "\"session\": \"%16[0-9a-fA-F]", session);
-    if (id_at) sscanf(id_at, "\"club_id\": %d", &club_id);
+    const char *at;
+    if ((at = strstr(state, "\"club_name\": \""))) sscanf(at, "\"club_name\": \"%95[^\"]", club);
+    if ((at = strstr(state, "\"date\": \""))) sscanf(at, "\"date\": \"%15[^\"]", date);
+    if ((at = strstr(state, "\"balance\": "))) sscanf(at, "\"balance\": %lld", &balance);
+    if ((at = strstr(state, "\"session\": \""))) sscanf(at, "\"session\": \"%16[0-9a-fA-F]", session);
+    if ((at = strstr(state, "\"club_id\": "))) sscanf(at, "\"club_id\": %d", &club_id);
+    if ((at = strstr(state, "\"owner_club_id\": "))) sscanf(at, "\"owner_club_id\": %d", &owner_club);
+    if ((at = strstr(state, "\"owner_cash\": "))) sscanf(at, "\"owner_cash\": %lld", &cash);
+    if ((at = strstr(state, "\"owner_equity\": "))) sscanf(at, "\"owner_equity\": %lld", &equity);
+    if ((at = strstr(state, "\"owner_loans\": "))) sscanf(at, "\"owner_loans\": %lld", &loans);
     if (!strstr(state, "\"ready\": true") || !club[0] || strlen(session) != 16 || club_id < 0) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Owner Game",
-            "Owner Game is connected, but the club snapshot is not ready. "
-            "Continue the career for one in-game day and try again.", window);
+            "The active career is not ready. Continue Game to refresh the club.", window);
         return;
     }
+    int profile = strstr(state, "\"owner_profile\": true") != NULL;
+    int owns = profile && owner_club == club_id;
+    int holiday = strstr(state, "\"manager_on_holiday\": true") != NULL;
+    char finance[600];
+    if (owns)
+        snprintf(finance, sizeof finance,
+            "PERSONAL CASH: GBP %lld\nEquity contributed: GBP %lld\n"
+            "Interest-free shareholder loans outstanding: GBP %lld\n"
+            "Funding reduces your personal cash; repayment reduces club cash.",
+            cash, equity, loans);
+    else if (profile)
+        snprintf(finance, sizeof finance, "This career's owner profile belongs to another club.");
+    else
+        snprintf(finance, sizeof finance, "No owner profile yet. Choose your opening personal funds. "
+                 "The club is already under your control; purchase price is not modelled in this candidate.");
     snprintf(message, sizeof message,
-        "CLUB: %s\nDATE: %s\nBALANCE: GBP %lld\n\n"
-        "The owner may invest GBP 5,000,000 of new capital.\n"
-        "This will change real club finances when you next Continue Game.\n\n"
-        "This is a sandbox test. It does not deduct from a personal owner wallet yet.",
-        club, date, balance);
-    const SDL_MessageBoxButtonData buttons[] = {
-        { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 2, "Manager Desk" },
-        { 0, 1, "Invest GBP 5m" },
-        { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Close" }
-    };
-    SDL_MessageBoxData box = {
-        SDL_MESSAGEBOX_INFORMATION, window, "Owner Game - Club Overview",
-        message, 3, buttons, NULL
-    };
-    int chosen = 0;
-    if (SDL_ShowMessageBox(&box, &chosen) != 0) return;
-    if (chosen == 2) {
-        owner_game_manager_desk(state, club, date, session, club_id);
-        return;
+        "%s | %s\nClub cash: GBP %lld\n\n%s\n\n"
+        "Football AI: %s\n"
+        "For continuous football, use CM's existing Go on Holiday with your chosen settings. "
+        "Return from holiday to intervene, or use Cmd-Shift-O / F12 to review the owner office.",
+        club, date, balance, finance, holiday ? "Native holiday active" : "Human manager in control");
+    SDL_MessageBoxButtonData buttons[5];
+    int n = 0;
+    buttons[n++] = (SDL_MessageBoxButtonData){SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 2, "Manager Desk"};
+    if (!profile) buttons[n++] = (SDL_MessageBoxButtonData){0, 3, "Choose owner profile"};
+    if (owns) {
+        if (cash >= 5000000) {
+            buttons[n++] = (SDL_MessageBoxButtonData){0, 4, "Equity GBP 5m"};
+            buttons[n++] = (SDL_MessageBoxButtonData){0, 5, "Lend GBP 5m"};
+        }
+        if (loans >= 1000000 && balance >= 1000000)
+            buttons[n++] = (SDL_MessageBoxButtonData){0, 6, "Repay GBP 1m"};
     }
-    if (chosen != 1) return;
-
-    /* Protect against an unintended duplicate command and require confirmation. */
+    buttons[n++] = (SDL_MessageBoxButtonData){SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Close"};
+    SDL_MessageBoxData box = {SDL_MESSAGEBOX_INFORMATION, window, "Owner Game - Owner Office",
+                              message, n, buttons, NULL};
+    int chosen = 0;
+    if (SDL_ShowMessageBox(&box, &chosen) != 0 || chosen == 0) return;
+    if (chosen == 2) { owner_game_manager_desk(state, club, date, session, club_id); return; }
+    const char *action = NULL;
+    long long amount = 0;
+    if (chosen == 3 && !profile) {
+        const SDL_MessageBoxButtonData profiles[] = {
+            {0, 1, "GBP 10m"}, {0, 2, "GBP 50m"}, {0, 3, "GBP 200m"},
+            {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"}
+        };
+        SDL_MessageBoxData select = {SDL_MESSAGEBOX_INFORMATION, window, "Opening personal wealth",
+            "Choose a starting owner scenario. These funds belong to you, not the club. "
+            "You cannot reset or replenish them by choosing again.", 4, profiles, NULL};
+        int p = 0;
+        if (SDL_ShowMessageBox(&select, &p) != 0 || p < 1 || p > 3) return;
+        action = "start_owner";
+        amount = p == 1 ? 10000000 : p == 2 ? 50000000 : 200000000;
+    } else if (owns && chosen >= 4 && chosen <= 6) {
+        action = chosen == 4 ? "owner_equity" : chosen == 5 ? "owner_loan" : "owner_repay";
+        amount = chosen == 6 ? 1000000 : 5000000;
+        snprintf(message, sizeof message,
+            "%s GBP %lld?\n\n%s\n"
+            "This changes both your personal funds and the real native club cash. Save the career afterwards.",
+            chosen == 4 ? "Invest permanent equity of" : chosen == 5 ? "Advance an interest-free loan of" : "Repay loan of",
+            amount, chosen == 6 ? "Club cash goes down; your cash goes up." :
+            "Your cash goes down; club cash goes up.");
+        const SDL_MessageBoxButtonData confirm_buttons[] = {
+            {0, 1, "Confirm"}, {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"}
+        };
+        SDL_MessageBoxData confirm = {SDL_MESSAGEBOX_WARNING, window, "Confirm owner finance",
+            message, 2, confirm_buttons, NULL};
+        int c = 0;
+        if (SDL_ShowMessageBox(&confirm, &c) != 0 || c != 1) return;
+    }
+    if (!action) return;
     snprintf(command_path, sizeof command_path, "%s/owner-game-command.txt", win_user_dir);
     fp = fopen(command_path, "rb");
     if (fp) {
@@ -680,37 +721,18 @@ static void owner_game_overview(void)
             "An owner decision is already pending. Continue Game first.", window);
         return;
     }
-    const SDL_MessageBoxButtonData confirm_buttons[] = {
-        { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Confirm investment" },
-        { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel" }
-    };
-    SDL_MessageBoxData confirm = {
-        SDL_MESSAGEBOX_WARNING, window, "Confirm owner capital",
-        "Inject GBP 5,000,000 into this club?\n\n"
-        "This is a real finance change within the game, not just a display.",
-        2, confirm_buttons, NULL
-    };
-    chosen = 0;
-    if (SDL_ShowMessageBox(&confirm, &chosen) != 0 || chosen != 1) return;
-    /* The bridge rejects commands from an old session or another club. */
     fp = fopen(command_path, "wb");
-    if (!fp) {
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Owner Game",
-            "Unable to queue the owner investment.", window);
-        return;
-    }
-    int wrote = fprintf(fp, "inject_cash %s %d 5000000\n", session, club_id);
+    if (!fp) return;
+    int wrote = fprintf(fp, "%s %s %d %lld\n", action, session, club_id, amount);
     int closed = fclose(fp);
     if (wrote <= 0 || closed != 0) {
         remove(command_path);
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Owner Game",
-            "Unable to save the owner investment command.", window);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Owner Game", "Unable to queue the decision.", window);
         return;
     }
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Owner Game",
-        "Investment queued. Click Continue Game to apply it, then press F12 "
-        "to view the updated club balance. Save the career to keep the change.",
-        window);
+        "Decision queued for the next native turn. Reopen Owner Office to review the result. "
+        "Save your career to retain the changes.", window);
 }
 
 /* The keys of the options. Returns 1 when the key did its work; the game then does not get it, nor its repeats

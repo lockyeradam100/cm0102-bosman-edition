@@ -30,6 +30,7 @@
 #include "season_intl.h"
 #include "season_load_check.h"
 #include "options.h"
+#include "owner_game_finance.h"
 #include "../host.h"
 
 #include <fcntl.h>
@@ -208,6 +209,99 @@ static int decode(const uint8_t *in, uint32_t room, uint8_t *out, uint32_t n)
 static void put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
 static uint32_t get32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 
+#define OWNER_PART_NAME "owner_game.dat"
+void owner_game_career_reset(void);
+int owner_game_has_owner(void);
+int owner_game_finance_payload(uint8_t *out);
+int owner_game_finance_restore(const uint8_t *data, uint32_t size);
+
+/* 1 valid owner part, 0 no part, -1 damaged. Ordinary legacy saves remain
+ * native CM saves. Validate before load; never silently recreate lost funds. */
+static int owner_part_read(const char *host, uint8_t *data)
+{
+    int fd = host_open(host, O_RDONLY, 0);
+    if (fd < 0) return 0;
+    int result = 0;
+    uint8_t head[12], row[ROW_SIZE], stored[2 * OG_FINANCE_PART_BYTES];
+    if (!read_at(fd, 0, head, sizeof head)) goto done;
+    uint32_t version = get32(head), count = get32(head + 8);
+    if (version < 1 || version > 4 || count > HEADER_ROWS) goto done;
+    for (uint32_t k = 0; k < count; ++k) {
+        if (!read_at(fd, 12 + (int64_t)k * ROW_SIZE, row, ROW_SIZE)) {
+            result = -1; break;
+        }
+        if (strncmp((const char *)row + ROW_NAME, OWNER_PART_NAME, NAME_SIZE)) continue;
+        if (result != 0 || get32(row+4) != OG_FINANCE_PART_BYTES) {
+            result = -1; break;
+        }
+        uint32_t offset = get32(row);
+        int64_t end = host_seek(fd, 0, SEEK_END);
+        if (offset < 12 + HEADER_ROWS * ROW_SIZE || end <= offset) {
+            result = -1; break;
+        }
+        uint32_t room = (uint32_t)(end-offset < (int64_t)sizeof stored ?
+                                   end-offset : (int64_t)sizeof stored);
+        if (!read_at(fd, offset, stored, room)) { result = -1; break; }
+        if (version == 2 || version == 4) {
+            if (!decode(stored, room, data, OG_FINANCE_PART_BYTES)) {
+                result = -1; break;
+            }
+        } else {
+            if (room < OG_FINANCE_PART_BYTES) { result = -1; break; }
+            memcpy(data, stored, OG_FINANCE_PART_BYTES);
+        }
+        OgOwnerFinance check;
+        if (!og_finance_decode(data, OG_FINANCE_PART_BYTES, &check)) {
+            result = -1; break;
+        }
+        result = 1;
+    }
+done:
+    host_close(fd);
+    return result;
+}
+
+/* Called only on a newly staged archive. The real target is untouched
+ * until both the football save and owner payload have been verified. */
+static int owner_part_append(const char *host, const uint8_t *data)
+{
+    int fd = host_open(host, O_RDWR, 0);
+    if (fd < 0) return 0;
+    int ok = 0;
+    uint8_t head[12], row[ROW_SIZE], stored[2 * OG_FINANCE_PART_BYTES];
+    if (!read_at(fd, 0, head, sizeof head)) goto done;
+    uint32_t version = get32(head), count = get32(head+8);
+    if (version < 1 || version > 4 || count >= MAX_PARTS) goto done;
+    for (uint32_t k = 0; k < count; ++k) {
+        if (!read_at(fd, 12 + (int64_t)k * ROW_SIZE, row, ROW_SIZE)) goto done;
+        if (!strncmp((const char *)row + ROW_NAME, OWNER_PART_NAME, NAME_SIZE)) goto done;
+    }
+    uint32_t n = OG_FINANCE_PART_BYTES;
+    if (version == 2 || version == 4) n = encode(data, n, stored);
+    else memcpy(stored, data, n);
+    int64_t end = host_seek(fd, 0, SEEK_END);
+    if (end < 12 + (int64_t)HEADER_ROWS * ROW_SIZE || end+n > 0xfffffffe) goto done;
+    if (!write_at(fd, end, stored, n)) goto done;
+    memset(row, 0, sizeof row);
+    put32(row, (uint32_t)end);
+    put32(row+4, OG_FINANCE_PART_BYTES);
+    memcpy(row + ROW_NAME, OWNER_PART_NAME, sizeof OWNER_PART_NAME);
+    if (!write_at(fd, 12 + (int64_t)count * ROW_SIZE, row, ROW_SIZE)) goto done;
+    put32(head+8, count+1);
+    if (!write_at(fd, 8, head+8, 4)) goto done;
+    ok = 1;
+done:
+    if (host_close(fd)) ok = 0;
+    if (!ok) return 0;
+    uint8_t verify[OG_FINANCE_PART_BYTES];
+    if (owner_part_read(host, verify) != 1 || memcmp(data, verify, sizeof verify)) return 0;
+    FILE *f = host_fopen(host, "r+b");
+    if (!f) return 0;
+    int synced = host_sync(f) == 0;
+    if (fclose(f)) synced = 0;
+    return synced;
+}
+
 /* Adds the part to the save file at host path. 0 on success. */
 static int add_part(const char *host)
 {
@@ -370,7 +464,7 @@ static int save_too_big(void)
 /* The save of a game, cdecl (path, flags): 1 when the file is written. The file at path is whole when it
  * returns: with the option bit 0x20000000 the save writes temp_save_file.sav and renames it to path first
  * (0x82e5cb, 0x82f684). The test saves of testrun.c and the Auto Save (0x7617d8) come here too. */
-RT_WRAP(0082e430, save_game)
+static void run_native_save(void)
 {
     win_save_begin();
     if (!season_code_on()) {
@@ -397,6 +491,61 @@ RT_WRAP(0082e430, save_game)
              rt_season_year, (rt_season_year + 1) % 100);
     season_box("Save Game", text);
     if (!rt_unwinding) cpu.eax = 0;             /* the result of a failed save */
+}
+
+/* Owner careers use a unique staging name in the same folder. The original
+ * save routine may itself use temp_save_file.sav; its target in that case is
+ * our stage, NOT the user's existing career. A same-directory host replacement
+ * publishes the complete native archive only after owner payload readback. */
+RT_WRAP(0082e430, save_game)
+{
+    if (!owner_game_has_owner()) { run_native_save(); return; }
+    uint8_t data[OG_FINANCE_PART_BYTES];
+    char path[1024], stage[1024], suffix[48], host[2048], target[2048];
+    const char *original = win_str(rt_arg(0));
+    if (strlen(original) >= sizeof path || !owner_game_finance_payload(data)) {
+        season_box("Save Game", "Owner career could not be staged. Earlier save was not replaced.");
+        if (!rt_unwinding) rt_ret_cdecl(0);
+        return;
+    }
+    snprintf(path, sizeof path, "%s", original);
+    static unsigned serial;
+    snprintf(suffix, sizeof suffix, ".og-%016llx-%u.sav",
+             (unsigned long long)host_unix_time_us(), ++serial);
+    if (snprintf(stage, sizeof stage, "%s%s", path, suffix) >= (int)sizeof stage ||
+        win_existing_file(stage, host, sizeof host)) {
+        season_box("Save Game", "Owner staging name unavailable. Earlier save was not replaced.");
+        if (!rt_unwinding) rt_ret_cdecl(0);
+        return;
+    }
+    uint32_t arg_slot = cpu.esp + 4, old_arg = rt_arg(0);
+    uint32_t stage_arg = rt_alloc_str(stage);
+    wr32(g_mem, arg_slot, stage_arg);
+    run_native_save();
+    if (rt_unwinding) return;
+    wr32(g_mem, arg_slot, old_arg);
+    rt_free(stage_arg);
+    int ok = cpu.eax == 1 && win_existing_file(stage, host, sizeof host);
+    if (ok) {
+        size_t n = strlen(host), tail = strlen(suffix);
+        ok = n > tail && !strcmp(host+n-tail, suffix);
+        if (ok) {
+            memcpy(target, host, n-tail);
+            target[n-tail] = 0;
+            ok = owner_part_append(host, data);
+            /* Explicit failure-injection gate: prove the previous save stays whole. */
+            if (ok && getenv("RECOMP_TEST_OWNER_SAVE_FAILURE")) ok = 0;
+            if (ok) ok = host_replace(host, target) == 0;
+        }
+    }
+    if (ok) {
+        fprintf(stderr, "owner-game: native career and owner ledger saved together\n");
+        cpu.eax = 1;
+        return;
+    }
+    if (win_existing_file(stage, host, sizeof host)) host_unlink(host);
+    season_box("Save Game", "Owner career was not saved. Earlier save was not replaced.");
+    if (!rt_unwinding) cpu.eax = 0;
 }
 
 #define RECORD 0x6bu
@@ -469,10 +618,23 @@ void o_0082a9c0(void);
  * before any code of the load runs: the load builds the league table from the game year (0x82b845). */
 RT_WRAP(0082a9c0, load_game)
 {
+    owner_game_career_reset();
+    uint8_t owner_data[OG_FINANCE_PART_BYTES];
+    char owner_host[2048];
+    int owner_part = win_existing_file(win_str(rt_arg(0)), owner_host, sizeof owner_host) ?
+                     owner_part_read(owner_host, owner_data) : 0;
+    if (owner_part < 0) {
+        season_box("Load Game", "Owner data in this career is damaged. Load an earlier complete save.");
+        if (!rt_unwinding) rt_ret_cdecl(0);
+        return;
+    }
     season_dates_forget();                      /* slice 11b: the data comes from the save */
     if (!season_code_on()) {
         o_0082a9c0();
-        if (!rt_unwinding && cpu.eax) game_on = 1;
+        if (!rt_unwinding && cpu.eax) {
+            game_on = 1;
+            if (owner_part == 1) owner_game_finance_restore(owner_data, sizeof owner_data);
+        }
         return;
     }
     char host[2048], path[1024];
@@ -512,6 +674,7 @@ RT_WRAP(0082a9c0, load_game)
     if (rt_unwinding) return;
     if (cpu.eax) {
         game_on = 1;
+        if (owner_part == 1) owner_game_finance_restore(owner_data, sizeof owner_data);
         season_change_loaded();
     } else {                                    /* a failed load: back to the values of a new game */
         rt_season_year = (uint32_t)new_year;
@@ -526,6 +689,7 @@ void o_00828110(void);
  * the last season_set_new_game, or the option. */
 RT_WRAP(00828110, create_game)
 {
+    owner_game_career_reset();
     rt_season_year = (uint32_t)new_year;
     rules_now = !season_code_on() ? 0 : new_rules < 0 ? options_bool(OPT_CHANGING_RULES) : new_rules;
     season_change_reset();
@@ -546,6 +710,7 @@ void o_0082ff40(void);
  * year (0x8304ec). The values go back to those of a new game first, so that date is the new game's. */
 RT_WRAP(0082ff40, free_game)
 {
+    owner_game_career_reset();
     game_on = 0;
     season_dates_forget();
     rt_season_year = (uint32_t)new_year;
