@@ -5,7 +5,7 @@ competitive result readback, owner+football save/reload, and failed-save safety.
 This deliberately uses the existing native holiday UI script, never queues
 delegate_match or delegate_week, and never simulates football itself.
 """
-from datetime import date
+from datetime import date, timedelta
 import hashlib
 import json
 import os
@@ -134,6 +134,14 @@ def main(program, game, root):
     second_state, second_log = run(program, game, second, load, 14)
     assert second_state["date"] > first_state["date"], second_state
     assert second_state["manager_on_holiday"] is True, second_state
+    # The reloaded career must play new real fixtures, not simply advance
+    # its date or repeat the pre-save fixture evidence.
+    second_matches = re.findall(r"original holiday fixture resolved club=(\d+) year=(\d+) day=(\d+) result=(-?\d+)", second_log)
+    checkpoint = date.fromisoformat(first_state["date"])
+    assert any(int(club) == second_state["club_id"]
+               and date(int(year), 1, 1) + timedelta(days=int(day)) >= checkpoint
+               and int(result) != -1 for club, year, day, result in second_matches), (
+                   f"No new native fixture after career reload: {second_matches}\n{second_log[-5000:]}")
     for key in ("owner_career_id", "owner_cash", "owner_equity", "owner_loans", "owner_revision", "club_id"):
         assert second_state[key] == first_state[key], (key, first_state, second_state)
     assert second_state["session"] != first_state["session"]
