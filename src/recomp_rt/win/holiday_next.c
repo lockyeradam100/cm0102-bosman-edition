@@ -88,8 +88,8 @@ static unsigned char delegated_started[16];
 static int32_t completed_manager_id[16];
 static int32_t completed_club_id[16];
 static unsigned char completed_native_match[16];
-static uint32_t proof_fixture[16];
-static int proof_date[16], proof_club[16];
+static int proof_checked_through[16], proof_club[16];
+static unsigned char proof_seen[16];
 
 static uint32_t call_this(uint32_t fn, uint32_t self, int n, const uint32_t *args)
 {
@@ -230,7 +230,7 @@ void owner_game_reset_delegation(void)
     memset(week_setting2, 0, sizeof week_setting2);
     memset(week_setting3, 0, sizeof week_setting3);
     memset(completed_native_match, 0, sizeof completed_native_match);
-    memset(proof_fixture, 0, sizeof proof_fixture);
+    memset(proof_seen, 0, sizeof proof_seen);
     for (int i = 0; i < 16; ++i) delegate_clear(i);
 }
 
@@ -558,36 +558,68 @@ RT_WRAP(005fd2f0, holiday_set)
     } else if (!value) marked[slot] = 0;
 }
 
-/* Test-only observer of original continuous holiday: watch real fixture
- * result bytes, not the week/delegation status. No invented outcomes. */
+/* Test-only observer of original continuous holiday. FIXTURE_SEARCH
+ * appends COPIES to the result list (inventory section 3c). Never retain
+ * their addresses after LIST_FREE. Instead read completed first-team
+ * fixtures afresh at the next native day boundary, while the list lives.
+ * The native engine alone writes the result. No fixture or holiday flag
+ * is modified here. Scan each completed day once per club and process. */
 static void native_holiday_proof_turn(uint32_t manager, int slot)
 {
-    if (!getenv("RECOMP_OWNER_NATIVE_HOLIDAY_PROOF") || slot < 0 ||
-        !rd32(g_mem, record(slot) + ON_HOLIDAY)) return;
-    uint32_t club = rd32(g_mem, manager + 0x39);
+    if (!getenv("RECOMP_OWNER_NATIVE_HOLIDAY_PROOF") || slot < 0) return;
+    if (!rd32(g_mem, record(slot) + ON_HOLIDAY)) {
+        proof_seen[slot] = 0;
+        return;
+    }
+    uint32_t club = club_of(manager);
     if (!club) return;
     int id = (int32_t)rd32(g_mem, club);
-    if (proof_fixture[slot]) {
-        uint32_t fixture = proof_fixture[slot];
-        if (proof_club[slot] != id || fixture_serial(fixture) != proof_date[slot]) {
-            proof_fixture[slot] = 0;
-        } else if (today_serial() >= proof_date[slot] &&
-                   (int8_t)g_mem[fixture + 0x43] != -1) {
-            fprintf(stderr, "owner-game: original holiday fixture resolved club=%d year=%d day=%d result=%d\n",
-                    id, (int16_t)rd16(g_mem, fixture + 0x28),
-                    (int16_t)rd16(g_mem, fixture + 0x2a), (int8_t)g_mem[fixture + 0x43]);
-            proof_fixture[slot] = 0;
-        }
+    int today = today_serial();
+    if (!proof_seen[slot] || proof_club[slot] != id ||
+        proof_checked_through[slot] >= today) {
+        proof_seen[slot] = 1;
+        proof_club[slot] = id;
+        /* Do not count results from before this holiday/reload. */
+        proof_checked_through[slot] = today - 1;
     }
-    if (!proof_fixture[slot]) {
-        uint32_t fixture = 0;
-        int date = next_fixture_info(club, &fixture);
-        if (date >= today_serial() && fixture) {
-            proof_fixture[slot] = fixture;
-            proof_date[slot] = date;
-            proof_club[slot] = id;
+    int start = proof_checked_through[slot] + 1, end = today - 1;
+    if (start > end) return;
+    uint32_t store = rd32(g_mem, FIXTURES);
+    if (!store) return;
+    /* Native search can create missing year blocks. Check each year
+     * exists first; the observation must never extend the fixture store. */
+    int first_year = 2000, first_day = start;
+    while (first_day >= days_in(first_year)) first_day -= days_in(first_year++);
+    int last_year = 2000, last_day = end;
+    while (last_day >= days_in(last_year)) last_day -= days_in(last_year++);
+    if (first_day < 0 || last_day < 0) return;
+    for (int year = first_year; year <= last_year; ++year) {
+        int exists = 0;
+        for (uint32_t b = store, n = 0; b && n < 100; b = rd32(g_mem, b + 0x112c), ++n)
+            if ((int16_t)rd16(g_mem, b + 0x1130) == year) { exists = 1; break; }
+        if (!exists) continue;
+        int from = year == first_year ? first_day : 0;
+        int to = year == last_year ? last_day : days_in(year) - 1;
+        uint32_t list = rt_alloc_zero(16);
+        uint32_t args[9] = {(uint32_t)from, (uint32_t)year, (uint32_t)to,
+                            (uint32_t)year, (uint32_t)id, list, 0xffffffffu,
+                            0xfffffffeu, 1};
+        call_this(FIXTURE_SEARCH, store, 9, args);
+        for (uint32_t node = rd32(g_mem, list + 2), n = 0; node && n < 1000;
+             node = rd32(g_mem, node + 6), ++n) {
+            uint32_t f = rd32(g_mem, node);
+            if (!f || (int8_t)g_mem[f + 0x43] == -1) continue;
+            if ((int32_t)rd32(g_mem, f + 0xc) != id &&
+                (int32_t)rd32(g_mem, f + 0x10) != id) continue;
+            if (fixture_serial(f) < start || fixture_serial(f) > end) continue;
+            fprintf(stderr, "owner-game: original holiday fixture resolved club=%d year=%d day=%d result=%d\\n",
+                    id, (int16_t)rd16(g_mem, f + 0x28),
+                    (int16_t)rd16(g_mem, f + 0x2a), (int8_t)g_mem[f + 0x43]);
         }
+        call_this(LIST_FREE, list, 0, NULL);
+        rt_free(list);
     }
+    proof_checked_through[slot] = end;
 }
 
 void holiday_next_turn(void)
