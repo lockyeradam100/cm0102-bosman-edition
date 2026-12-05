@@ -612,7 +612,7 @@ static void native_holiday_proof_turn(uint32_t manager, int slot)
             if ((int32_t)rd32(g_mem, f + 0xc) != id &&
                 (int32_t)rd32(g_mem, f + 0x10) != id) continue;
             if (fixture_serial(f) < start || fixture_serial(f) > end) continue;
-            fprintf(stderr, "owner-game: original holiday fixture resolved club=%d year=%d day=%d result=%d\\n",
+            fprintf(stderr, "owner-game: original holiday fixture resolved club=%d year=%d day=%d result=%d\n",
                     id, (int16_t)rd16(g_mem, f + 0x28),
                     (int16_t)rd16(g_mem, f + 0x2a), (int8_t)g_mem[f + 0x43]);
         }
