@@ -31,10 +31,13 @@ guide = release_guide.read_text()
 assert "24 November 2026" in guide
 assert "43899286537" in guide, "last verified Mac fallback must be explicit"
 assert "Application Support/cm0102" in guide, "user save backup guidance absent"
-assert "Assemble playable Owner Game Mac beta" in mac
-assert "name: Owner-Game-Holiday-Playable-Mac" in mac
-assert "Publish playable Mac beta before experimental full-match gate" in mac
-assert mac.index("Publish playable Mac beta before experimental full-match gate") < mac.index("Prove delegated match reaches native result and returns human control")
+assert "Assemble verified owner career Mac download" in mac
+assert "name: Owner-Game-Verified-Career-Mac" in mac
+assert mac.index("Extract and verify owner career release candidate") < mac.index("Publish verified owner career Mac beta")
+assert mac.index("Publish verified owner career Mac beta") < mac.index("Prove delegated match reaches native result and returns human control")
+assert 'ditto -x -k "$GITHUB_WORKSPACE/build-owner-mac/Owner-Game-Mac-Complete.zip"' in mac
+assert "tests/owner_game/native_owner_career.py" in mac
+assert "shasum -a 256 -c SHA256SUMS.txt" in mac
 assert "Assemble Owner Game Holiday Mac download" in mac
 assert "name: Owner-Game-Holiday-Mac" in mac
 assert "build-owner-mac/holiday-release/*" in mac
@@ -51,7 +54,7 @@ assert "CMAKE_C_COMPILER_LAUNCHER: ccache" in mac
 assert "CCACHE_DIR:" in mac
 assert "ccache-v1-" in mac
 for gate in (
-    "Owner Game real Arsenal save and reload smoke",
+    "Extract and verify owner career release candidate",
     "Manager Desk owner command must arm and cancel native one-match delegation",
     "Prove delegated match reaches native result and returns human control",
     "Prove contract trace does not change native football saves",
