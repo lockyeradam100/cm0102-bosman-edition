@@ -152,7 +152,7 @@ static void season_box(const char *title, const char *text)
     snprintf((char *)g_mem + title_at, 64, "%s", title);
     snprintf((char *)g_mem + text_at, BOX_TEXT, "%s", text);
     fprintf(stderr, "recomp: season box: %s: %s\n", title, text);
-    uint32_t args[3] = {title_at, text_at, 0};
+    /* Headless test runs cannot acknowledge the native modal. Preserve the\n     * failure log and return value, exactly as MessageBoxA does in NO_BOX mode. */\n    if (getenv("RECOMP_NO_BOX")) return;\n    uint32_t args[3] = {title_at, text_at, 0};
     rt_callback(MESSAGE_BOX, 3, args);
 }
 
@@ -534,7 +534,7 @@ RT_WRAP(0082e430, save_game)
             target[n-tail] = 0;
             ok = owner_part_append(host, data);
             /* Explicit failure-injection gate: prove the previous save stays whole. */
-            if (ok && getenv("RECOMP_TEST_OWNER_SAVE_FAILURE")) ok = 0;
+            if (ok && getenv("RECOMP_TEST_OWNER_SAVE_FAILURE")) {\n                fprintf(stderr, "owner-game: injected failure after verified owner archive, before replacement\\n");\n                ok = 0;\n            }
             if (ok) ok = host_replace(host, target) == 0;
         }
     }
