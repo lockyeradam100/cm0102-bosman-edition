@@ -137,21 +137,43 @@ jobs:
           ls -lh "$GITHUB_WORKSPACE"/build-owner-mac/Owner-Game-Mac-Complete.zip
           test -d "$GITHUB_WORKSPACE/build-owner-mac/CM 01-02 Bosman Edition.app/Contents/Resources/game/Data"
 
-      - name: Owner Game real Arsenal save and reload smoke
+      # Test the exact ZIP that will be delivered, not the build directory.
+      - name: Extract and verify owner career release candidate
         run: |
           set -eu
-          APP="$GITHUB_WORKSPACE/build-owner-mac/CM 01-02 Bosman Edition.app"
+          STAGING="$GITHUB_WORKSPACE/build-owner-mac/verified-release"
+          mkdir -p "$STAGING"
+          ditto -x -k "$GITHUB_WORKSPACE/build-owner-mac/Owner-Game-Mac-Complete.zip" "$STAGING"
+          APP="$STAGING/CM 01-02 Bosman Edition.app"
+          test -f "$APP/Contents/Resources/game/cm0102.exe"
+          test -d "$APP/Contents/Resources/game/Data"
+          lipo -verify_arch arm64 x86_64 "$APP/Contents/MacOS/cm0102_recomp"
+          codesign --verify --deep "$APP"
           python3 tests/owner_game/bridge_smoke.py \
             "$APP/Contents/MacOS/cm0102_recomp" \
             "$APP/Contents/Resources/game"
-
-      - name: Prove funded owner career and original continuous football across competitive fixtures and reload
-        run: |
-          set -eu
-          APP="$GITHUB_WORKSPACE/build-owner-mac/CM 01-02 Bosman Edition.app"
           python3 tests/owner_game/native_owner_career.py \
             "$APP/Contents/MacOS/cm0102_recomp" \
             "$APP/Contents/Resources/game"
+
+      - name: Assemble verified owner career Mac download
+        run: |
+          set -eu
+          RELEASE="$GITHUB_WORKSPACE/build-owner-mac/owner-career-release"
+          mkdir -p "$RELEASE"
+          cp build-owner-mac/Owner-Game-Mac-Complete.zip "$RELEASE/"
+          cp docs/owner-game/OWNER_CAREER_BETA.md "$RELEASE/READ-ME-FIRST.txt"
+          cd "$RELEASE"
+          shasum -a 256 Owner-Game-Mac-Complete.zip > SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt
+
+      - name: Publish verified owner career Mac beta
+        uses: actions/upload-artifact@v4
+        with:
+          name: Owner-Game-Verified-Career-Mac
+          path: build-owner-mac/owner-career-release/*
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Manager Desk owner command must arm and cancel native one-match delegation
         run: |
@@ -160,32 +182,6 @@ jobs:
           python3 tests/owner_game/manager_desk_native_commands.py \
             "$APP/Contents/MacOS/cm0102_recomp" \
             "$APP/Contents/Resources/game"
-
-      # This is a playable FOOTBALL beta, not certification of autonomous
-      # owner match control. Publish after actual native create/save/reload
-      # and authenticated command checks, BEFORE the experimental full-match
-      # gate. A failure in that gate stays visible as a failed workflow.
-      - name: Assemble playable Owner Game Mac beta
-        run: |
-          set -eu
-          RELEASE="$GITHUB_WORKSPACE/build-owner-mac/holiday-release"
-          mkdir -p "$RELEASE"
-          cp docs/owner-game/HOLIDAY_EDITION_2026-11-24.md "$RELEASE/READ-ME-FIRST.txt"
-          DMG=$(find "$GITHUB_WORKSPACE/build-owner-mac" -maxdepth 1 -type f -name '*.dmg' -print -quit)
-          if [ -n "$DMG" ] && [ -s "$DMG" ]; then
-            cp "$DMG" "$RELEASE/Owner-Game-Holiday-Mac.dmg"
-          else
-            cp "$GITHUB_WORKSPACE/build-owner-mac/Owner-Game-Mac-Complete.zip" "$RELEASE/"
-          fi
-          test "$(find "$RELEASE" -maxdepth 1 -type f \( -name '*.dmg' -o -name '*.zip' \) | wc -l | tr -d ' ')" -eq 1
-
-      - name: Publish playable Mac beta before experimental full-match gate
-        uses: actions/upload-artifact@v4
-        with:
-          name: Owner-Game-Holiday-Playable-Mac
-          path: build-owner-mac/holiday-release/*
-          if-no-files-found: error
-          retention-days: 90
 
       - name: Prove native seven-day manager handover and return
         run: |
