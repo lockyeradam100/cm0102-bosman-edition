@@ -81,7 +81,8 @@ def run(program, game, user, steps, days, commands=(), fail_save=False):
                         tmp.replace(command_path)
                 time.sleep(.05)
             if proc.poll() is None:
-                raise AssertionError("native owner career timed out")
+                log.flush()
+                raise AssertionError(f"native owner career timed out (fail_save={fail_save})\n{log_path.read_text(errors='replace')[-8000:]}")
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -156,9 +157,19 @@ def main(program, game, root):
     third.mkdir(parents=True)
     shutil.copy2(restored, third / smoke_run.SAVE_NAME)
     _, fail_log = run(program, game, third, load, 1, fail_save=True)
+    assert "injected failure after verified owner archive, before replacement" in fail_log, fail_log[-5000:]
     assert "Owner career was not saved" in fail_log, fail_log[-5000:]
+    assert re.search(r"saved .* after \d+ game days \(result 0\)", fail_log), fail_log[-5000:]
     assert hashlib.sha256((third / smoke_run.SAVE_NAME).read_bytes()).digest() == old_hash
-    print("PASS failed owner checkpoint preserves previous complete native save", flush=True)
+    assert not list(third.glob("*.og-*.sav")), "abandoned owner staging archive"
+    fourth = root / "recovery" / "user"
+    fourth.mkdir(parents=True)
+    shutil.copy2(third / smoke_run.SAVE_NAME, fourth / smoke_run.SAVE_NAME)
+    recovered, _ = run(program, game, fourth, load, 1)
+    for key in ("owner_career_id", "owner_cash", "owner_equity", "owner_loans", "owner_revision", "club_id"):
+        assert recovered[key] == second_state[key], (key, recovered, second_state)
+    assert owner_part(fourth / smoke_run.SAVE_NAME) == before
+    print("PASS failed owner checkpoint preserves previous complete native save and reload", flush=True)
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="owner-native-career-") as work:
