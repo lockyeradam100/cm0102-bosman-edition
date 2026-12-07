@@ -147,7 +147,7 @@ jobs:
           APP="$STAGING/CM 01-02 Bosman Edition.app"
           test -f "$APP/Contents/Resources/game/cm0102.exe"
           test -d "$APP/Contents/Resources/game/Data"
-          lipo -verify_arch arm64 x86_64 "$APP/Contents/MacOS/cm0102_recomp"
+          lipo "$APP/Contents/MacOS/cm0102_recomp" -verify_arch arm64 x86_64
           codesign --verify --deep "$APP"
           python3 tests/owner_game/bridge_smoke.py \
             "$APP/Contents/MacOS/cm0102_recomp" \
